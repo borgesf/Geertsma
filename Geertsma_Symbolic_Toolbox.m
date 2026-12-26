@@ -1,59 +1,20 @@
 function varargout = Geertsma_Symbolic_Toolbox(D, R, h, Delta_p, E, nu, K_mineral, Z, r, N_Layers)
-
-% Function for calculation fo stress and displacement based on Geertsma's
-% model. The equations implemented are the ones presented in the book
-% Petroleum Related Rock Mechanics, Appendix D5 (see references in the end
-% of comment section)
-
-% The function should be called in the following syntax:
-% [u_Z,u_r,Sigma_Z,Sigma_r,Sigma_t, Tau_rz] = Geertsma(D,R,h,Delta_p,...
-%                               E,nu,K_mineral,Z_Range,r_range,N_Layers)
-
-% The number of outputs is up to the user, but is must always be in the
-% order presented below:
-% u_Z - Vertical Displacement (meters)
-% u_r - Radial Displacement (meters)
-% Sigma_Z - Change in vertical stress (Pascal)
-% Sigma_r - Change in radial stress (Pascal)
-% Sigma_t - Change in tangential stress (Pascal)
-% Tau_rz - Shear Stress (Pascal)
-
-% Reservoir Geometry and Pressure
-%   D - Reservoir Depth (meters) - center of disc-shaped reservoir
-%   R - Reservoir Radius (meters)
-%   h - Reservoir Thickness (meters)
-%   Delta_Pp - Change in Pore Pressure (Pascal)
-%   N_Layers - Allow for calculation of values inside reservoir, by dividing
-%       the thickness 'h' in several layers. Linearly increasse execution
-%       time. Default is N_Layers=1.
-
-% Medium Parameters
-%   E - Young's Modulus (Pa)
-%   Nu - Poisson's Ratio (dimensionless)
-%   K_mineral - Mineral's Bulk Modulus (Pascal)
-
-% Coordinates for output
-%   Z = Array of depth values (meters). Strictly Positive. Ex: Z = linspace(eps,2000,100)
-%   r = Array of radial distance values (meters). Strictly Positive. Ex: r = linspace(eps,2000,100)
-%   OBS: recommended use of 'eps' instead of '0 (zero)' to avoid numerical instability
-
-% Author: Filipe Borges (filipe.borges@ntnu.no)
-%	   Norwegian University of Science and Technology
-%	First Version: 2018
-%	Last Update: 29/10/2018
+% GEERTSMA_SYMBOLIC_TOOLBOX  Exterior solution using Symbolic Math Toolbox.
+% [uz,ur,szz,srr,stt,trz] = Geertsma_Symbolic_Toolbox(D,R,h,dp,E,nu,Km,Z,r,N)
+% D is the central depth. Use metres and Pa, dp = final minus initial.
+% Z increases downwards and r outwards. Tension is positive. Each output
+% has one row per Z and one column per r. N is a positive integer (default 1).
+% Only exterior observations with strictly positive r are accepted.
+% Use Geertsma_No_ToolBox on or near the axis. Do not substitute eps for 0.
+% N sets the number of midpoint discs. It does not model interior stress.
 %
-%	References:
-%	   FjÊr, E., R. M. Holt, A. Raaen, R. Risnes, and P. Horsrud,
-%        2008, Petroleum related rock mechanics: Elsevier, 53.
-%
-%     Geertsma, J., 1973, A basic theory of subsidence due to
-%       reservoir compaction: the homogeneous case: Verhandelingen
-%       Kon. Ned. Geol. Mijnbouwk. Gen, 28, 43-62.
-
-%	Acknowledgments: Rodrigo Link, Filipe Le„o
-
-%	Development history:
-%	   [29/10/2018]: Some updates in the modeling code for optimization.
+% Author: Filipe Borges
+% References
+%   Fj√¶r, E., et al., 2008, Petroleum Related Rock Mechanics, Appendix D5.
+%   Geertsma, J., 1973, A basic theory of subsidence due to reservoir
+%   compaction, the homogeneous case.
+% Acknowledgments
+%   Rodrigo Link, Filipe Le√£o
 %
 % Copyright (c) 2018, Filipe Borges
 % All rights reserved.
@@ -80,90 +41,85 @@ function varargout = Geertsma_Symbolic_Toolbox(D, R, h, Delta_p, E, nu, K_minera
 % (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 % SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-%% 1 - Checking consistency of input parameters
+%% 1 - Validate the exterior calculation
+narginchk(9,10);
+if nargin < 10
+    N_Layers = 1;
+end
+assert(nargout <= 6, 'Request up to six outputs.');
+validateattributes(D,{'double'},{'real','finite','scalar','positive'});
+validateattributes(R,{'double'},{'real','finite','scalar','positive'});
+validateattributes(h,{'double'},{'real','finite','scalar','positive'});
+validateattributes(Delta_p,{'double'},{'real','finite','scalar'});
+validateattributes(E,{'double'},{'real','finite','scalar','positive'});
+validateattributes(nu,{'double'},{'real','finite','scalar','>=',0,'<',0.5});
+validateattributes(K_mineral,{'double'},{'real','finite','scalar','positive'});
+validateattributes(Z,{'double'},{'real','finite','vector','nonempty','nonnegative'});
+validateattributes(r,{'double'},{'real','finite','vector','nonempty','nonnegative'});
+assert(all(r(:)>0),'Geertsma:SymbolicAxis', ...
+    'Use Geertsma_No_ToolBox on or near the axis.');
+validateattributes(N_Layers,{'double'},{'real','finite','scalar','positive','integer'});
+assert(D>h/2,'The entire reservoir must lie below the free surface.');
+assert(~any(Z(:)>=D-h/2 & Z(:)<=D+h/2) || all(r(:)>R), ...
+    'Geertsma:Exterior','Only exterior observations are supported.');
 
-%% 2 - Deriving some ellastic parameters for modeling
+%% 2 - Elastic constants and layer amplitudes
+G_fr = E/(2*(1+nu));
+K_fr = E/(3*(1-2*nu));
+Cm = (1+nu)*(1-2*nu)/(E*(1-nu));
+assert(K_mineral >= K_fr,'Geertsma:Material', ...
+    'Km must be at least the drained frame bulk modulus.');
+alpha = 1-K_fr/K_mineral;
+h_Layer = h/N_Layers;
+K_Disp = alpha*Cm*R*h_Layer*Delta_p/2;
+K_Stress = 2*G_fr*K_Disp;
 
-G_fr = E / (2 * (1 + nu)); % Frame Shear Modulus
-K_fr = (2 / 3) * G_fr * (1 + nu) / (1 - 2 * nu); % Frame Bulk Modulus
-Cm = (1 + nu) * (1 - 2 * nu) / (E * (1 - nu)); % Uniaxial Compressibility
-alpha = 1 - K_fr / K_mineral; % Biot Coefficient
+u_Z = zeros(numel(Z),numel(r));
+u_r = u_Z;
+Sigma_Z = u_Z;
+Sigma_r = u_Z;
+Sigma_t = u_Z;
+Tau_rz = u_Z;
+if K_Disp == 0
+    outputs = {u_Z,u_r,Sigma_Z,Sigma_r,Sigma_t,Tau_rz};
+    varargout = outputs(1:nargout);
+    return
+end
 
-%% 3 - Modeling
-% Here, some funtions are pre-called to accelerate the process. All
-% intermediary functions are defined in the end of the script.
-
-u_Z = zeros(length(Z), length(r)); % Vertical Displacement
-u_r = zeros(length(Z), length(r)); % Radial Displacement
-Sigma_Z = zeros(length(Z), length(r)); % Change in vertical Stress
-Sigma_r = zeros(length(Z), length(r)); % Change in radial Stress
-Sigma_t = zeros(length(Z), length(r)); % Change in tangential Stress
-Tau_rz = zeros(length(Z), length(r)); % Change in shear Stress
-
-h_Layer = h / N_Layers; % In case of multiple layers
-
-K_Disp = alpha * Cm * R * h_Layer * Delta_p / 2; % Constant factor for displacements
-K_Stress = G_fr * Cm * R * h_Layer * Delta_p; % Constant factor for stresses
-
+%% 3 - Independent per-layer contributions
 for kk = 1:N_Layers
-    D_Layer = D - h / 2 + (kk - 1 / 2) * h_Layer;
-
-    for ii = 1:length(Z)
-        disp(['Layer ', num2str(kk), ' of ', num2str(N_Layers), ...
-            ', step = ', num2str(ii), ' of ', num2str(length(Z)), '.'])
-
-        for jj = 1:length(r)
-            I_4_ZpD = f_Geertsma_I4(Z(ii)+D_Layer, r(jj), R);
-            I_4_aZmD = f_Geertsma_I4(abs(Z(ii)-D_Layer), r(jj), R);
-            I_6_ZpD = f_Geertsma_I6(Z(ii)+D_Layer, r(jj), R);
-
-            %% Strains
-            u_Z(ii, jj) = u_Z(ii, jj) + K_Disp * ( ...
-                sign(Z(ii)-D_Layer) * f_Geertsma_I3(abs(Z(ii)-D_Layer), r(jj), R) - ...
-                (3 - 4 * nu) * f_Geertsma_I3(Z(ii)+D_Layer, r(jj), R) - 2 * Z(ii) * I_4_ZpD);
-
-            u_r(ii, jj) = u_r(ii, jj) + K_Disp * ( ...
-                f_Geertsma_I1(abs(Z(ii)-D_Layer), r(jj), R) + (3 - ...
-                4 * nu) * f_Geertsma_I1(Z(ii)+D_Layer, r(jj), R) - ...
-                2 * Z(ii) * f_Geertsma_I2(Z(ii)+D_Layer, r(jj), R));
-
-            %% Stresses
-
-            Sigma_Z(ii, jj) = Sigma_Z(ii, jj) + K_Stress * ( ...
-                -I_4_aZmD + I_4_ZpD + 2 * Z(ii) * I_6_ZpD);
-
-            Sigma_r(ii, jj) = Sigma_r(ii, jj) + K_Stress * ( ...
-                I_4_aZmD + 3 * I_4_ZpD - 2 * Z(ii) * I_6_ZpD - ...
-                (1 / r(jj)) * u_r(ii, jj) / K_Disp);
-
-            Sigma_t(ii, jj) = Sigma_t(ii, jj) + K_Stress * ( ...
-                4 * nu * f_Geertsma_I4(Z(ii)+D_Layer, r(jj), R) + ...
-                (1 / r(jj)) * u_r(ii, jj) / K_Disp);
-
-            Tau_rz = -K_Stress * (-sign(Z(ii)-D_Layer) * f_Geertsma_I2(abs(Z(ii)- ...
-                D_Layer), r(jj), R) - f_Geertsma_I2(Z(ii)+D_Layer, r(jj), R) + ...
-                Z(ii) * f_Geertsma_I7(Z(ii)+D_Layer, r(jj), R));
+    depth = D-h/2+(kk-0.5)*h_Layer;
+    for ii = 1:numel(Z)
+        z = Z(ii);
+        qp = z+depth;
+        qm = abs(z-depth);
+        side = sign(z-depth);
+        for jj = 1:numel(r)
+            x = r(jj);
+            assert(qm>0 || x~=R,'The disc rim is singular.');
+            % Keep the original symbolic elliptical integral helpers.
+            % Explicit double conversion keeps finite numeric outputs.
+            i4p = double(f_Geertsma_I4(qp,x,R));
+            i4m = double(f_Geertsma_I4(qm,x,R));
+            i6p = double(f_Geertsma_I6(qp,x,R));
+            i2p = double(f_Geertsma_I2(qp,x,R));
+            i2m = double(f_Geertsma_I2(qm,x,R));
+            vertical = side*double(f_Geertsma_I3(qm,x,R)) ...
+                -(3-4*nu)*double(f_Geertsma_I3(qp,x,R))-2*z*i4p;
+            radial = double(f_Geertsma_I1(qm,x,R)) ...
+                +(3-4*nu)*double(f_Geertsma_I1(qp,x,R))-2*z*i2p;
+            u_Z(ii,jj) = u_Z(ii,jj)+K_Disp*vertical;
+            u_r(ii,jj) = u_r(ii,jj)+K_Disp*radial;
+            Sigma_Z(ii,jj) = Sigma_Z(ii,jj)+K_Stress*(-i4m+i4p+2*z*i6p);
+            Sigma_r(ii,jj) = Sigma_r(ii,jj)+K_Stress*(i4m+3*i4p-2*z*i6p-radial/x);
+            Sigma_t(ii,jj) = Sigma_t(ii,jj)+K_Stress*(4*nu*i4p+radial/x);
+            Tau_rz(ii,jj) = Tau_rz(ii,jj)+K_Stress*( ...
+                -side*i2m-i2p+2*z*double(f_Geertsma_I7(qp,x,R)));
         end
     end
 end
-
-%% outputs
-
-switch nargout
-    case 1
-        varargout = {u_Z};
-    case 2
-        varargout = {u_Z, u_r};
-    case 3
-        varargout = {u_Z, u_r, Sigma_Z};
-    case 4
-        varargout = {u_Z, u_r, Sigma_Z, Sigma_r};
-    case 5
-        varargout = {u_Z, u_r, Sigma_Z, Sigma_r, Sigma_t};
-    otherwise
-        disp('Invalid number of output arguments.')
-end
-
+outputs = {u_Z,u_r,Sigma_Z,Sigma_r,Sigma_t,Tau_rz};
+varargout = outputs(1:nargout);
 end
 
 %%%%%%%%%%%%%%%% AUXILIARY FUNCTIONS %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
